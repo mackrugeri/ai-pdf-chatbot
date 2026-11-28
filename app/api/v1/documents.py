@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from uuid import UUID
 
@@ -9,6 +10,7 @@ from app.api.dependencies import Principal, idempotency_key, pagination, require
 from app.api.errors import APIError, not_implemented
 from app.schemas.common import JobAccepted, Pagination
 from app.schemas.documents import DocumentList, DocumentResponse, DownloadResponse
+from app.storage.object_store.client import ObjectStoreUnavailable
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -48,8 +50,23 @@ async def get_document(
     response_model=DownloadResponse,
     dependencies=[Depends(require_scopes("pdf:read"))],
 )
-async def download_document(document_id: UUID) -> DownloadResponse:
-    not_implemented("Authorized document download")
+async def download_document(
+    request: Request,
+    document_id: UUID,
+    principal: Annotated[Principal, Depends(require_principal)],
+) -> DownloadResponse:
+    store = getattr(request.app.state, "object_store", None)
+    if store is None:
+        raise APIError(503, "OBJECT_STORAGE_UNAVAILABLE", "File storage is not configured.")
+    try:
+        key, version = await _repository(request).get_object_reference(principal.owner_id, document_id)
+        url = await store.presign_get(key, version)
+    except (PsycopgError, PoolTimeout):
+        raise APIError(503, "DATABASE_UNAVAILABLE", "Document storage is temporarily unavailable.", retryable=True) from None
+    except ObjectStoreUnavailable:
+        raise APIError(503, "OBJECT_STORAGE_UNAVAILABLE", "File storage is temporarily unavailable.", retryable=True) from None
+    ttl = request.app.state.settings.object_storage_signed_url_ttl_seconds
+    return DownloadResponse(download_url=url, expires_at=datetime.now(UTC) + timedelta(seconds=ttl))
 
 
 @router.post(

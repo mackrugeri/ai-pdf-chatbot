@@ -82,3 +82,17 @@ class DocumentRepository:
             page_count=row[3], textless_page_count=0, chunk_count=0,
             created_at=row[4], updated_at=row[5],
         )
+
+    async def get_object_reference(self, owner_id: UUID, document_id: UUID) -> tuple[str, str]:
+        async with self._pool.connection() as connection:
+            cursor = await connection.execute(
+                """SELECT object_key, object_version_id FROM documents
+                   WHERE id=%s AND owner_id=%s AND deleted_at IS NULL""",
+                (document_id, owner_id),
+            )
+            row = await cursor.fetchone()
+        if row is None:
+            raise APIError(404, "DOCUMENT_NOT_FOUND", "Document was not found.")
+        if not row[1]:
+            raise APIError(409, "DOCUMENT_NOT_AVAILABLE", "The document file is not available.")
+        return row[0], row[1]
