@@ -2,7 +2,7 @@
 
 A portfolio project with production-oriented architecture: upload private PDFs, ask questions, and receive grounded answers with page citations.
 
-**Stage:** Streamlit UI for login, upload, documents, chat, and jobs is implemented. PostgreSQL, OIDC, and API auth are wired; document/chat business operations, model execution, workers, and object storage remain incomplete.
+**Stage:** Streamlit UI, PostgreSQL/OIDC authentication, upload-session APIs, verified PDF acceptance, document/job reads, and signed downloads are implemented. Chat/answer APIs, ingestion workers, outbox publishing, retry/cancel/delete workflows, and vector indexing remain incomplete.
 
 ## Documentation
 
@@ -19,7 +19,7 @@ Local development does not require a dedicated GPU. Use deterministic tests and 
 
 The future 1,000–5,000 requests/second objective is **unverified**. Local implementation, deployment configuration and measured production capacity are separate achievements. Never present fake-model tests as semantic accuracy or target-rate proof.
 
-The PostgreSQL pool, versioned migrations, local OIDC authentication and protected API boundary are implemented. Document/chat business operations, model execution, workers and storage remain scaffolds. Keep uploaded PDFs, credentials, model files, databases and private logs out of Git.
+The PostgreSQL pool, versioned migrations, local OIDC authentication and protected API boundary are implemented. Uploaded PDFs are accepted only after server-side size/signature/hash checks and an immutable versioned copy. Keep uploaded PDFs, credentials, model files, databases and private logs out of Git.
 
 ## Configuration
 
@@ -51,7 +51,7 @@ The default starts **PostgreSQL + Redis**. All published ports bind to localhost
 | `models` | CPU-only Ollama with persistent models; no automatic downloads. |
 | `dev` | Non-root Python workspace using the shared image and mounted source. |
 | `auth` | Local Keycloak realm and demo user on localhost:8080. The `api` profile starts it as a dependency. |
-| `api` | FastAPI on localhost:8000; protected business operations remain scaffolds. |
+| `api` | FastAPI on localhost:8000; upload, document-read, download and job-read operations are available when dependencies are configured. |
 
 ```bash
 docker compose --profile jobs --profile vectors --profile auth up -d
@@ -84,9 +84,9 @@ uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 
 Development documentation: [Swagger UI](http://127.0.0.1:8000/docs). Liveness is `GET /health/live`; readiness returns `200` only when PostgreSQL is reachable and the migration ledger exists. Run migrations explicitly before starting the API; migrations are never applied implicitly at API startup. Versioned routes under `/api/v1` cover uploads, documents, chat, jobs and capabilities, with typed schemas and a common error envelope/request ID.
 
-All `/api/v1` routes require a Bearer access token with the `pdf-api` audience. FastAPI independently validates the configured issuer, signature, asymmetric algorithm, expiry, issuer, audience and required claims against cached JWKS. Unknown signing keys trigger a bounded refresh for key rotation; identity-provider outages fail closed with `503`. The API maps `(issuer, subject)` to PostgreSQL and rejects inactive users. `pdf:read` and `pdf:write` roles are enforced per route. The API business handlers still return `501`, so UI workflows need the remaining backend implementation before real PDFs/jobs can be processed.
+All `/api/v1` routes require a Bearer access token with the `pdf-api` audience. FastAPI independently validates the configured issuer, signature, asymmetric algorithm, expiry, issuer, audience and required claims against cached JWKS. Unknown signing keys trigger a bounded refresh for key rotation; identity-provider outages fail closed with `503`. The API maps `(issuer, subject)` to PostgreSQL and rejects inactive users. `pdf:read` and `pdf:write` roles are enforced per route. Upload, document read/download and job read operations are implemented; chat, job cancellation, retry and deletion still return `501`.
 
-Docker alternative: after starting PostgreSQL and running migrations, `docker compose --profile api up --build -d api` exposes the shell on localhost:8000. The API opens a bounded PostgreSQL pool at startup and fails startup if PostgreSQL is configured but unavailable. Real-model execution, queues, and storage integrations remain incomplete. Interactive docs are disabled when `APP_ENV=production`; use real production validation before any deployment.
+Docker alternative: after starting PostgreSQL and running migrations, `docker compose --profile api up --build -d api` exposes the API on localhost:8000. The API opens a bounded PostgreSQL pool at startup and fails startup if PostgreSQL is configured but unavailable. Real-model execution, queue publishing/worker execution, and automatic storage cleanup remain incomplete. Interactive docs are disabled when `APP_ENV=production`; use real production validation before any deployment.
 
 Configuration code lives in `app/config/`; `from app.config import Settings` remains the application entry point. Component settings load `.env`, with process environment overriding it. Connection secrets are masked in representations/JSON; validation errors hide inputs. Production requires HTTPS OIDC issuer/JWKS endpoints and an explicit API audience. Validation does not establish connectivity. Never log raw secrets, access tokens or unredacted validation error dictionaries.
 
@@ -98,9 +98,15 @@ Configuration code lives in `app/config/`; `from app.config import Settings` rem
 | `app/config/models.py` | Fake/Ollama mode, model identities, separate endpoints, context/output/concurrency budgets. |
 | `app/config/auth.py` | Issuer/audience/JWKS, asymmetric algorithm allowlist, timeout/cache/skew limits. |
 | `app/config/chroma.py` | Host/port/TLS, tenant/database, optional gateway token. |
-| `app/config/object_storage.py` | Object/journal endpoints, buckets, paired secret keys, signed-URL expiry and independence declaration. |
+| `app/config/object_storage.py` | Private/public object endpoints, buckets, paired secret keys, signed-URL expiry and journal independence declaration. |
 
-Blank optional `.env` values are ignored for local scaffolding. Production validation requires configured database/broker/Redis, real model mode, HTTPS OIDC, Chroma host, and HTTPS object/journal endpoints with an independent journal declaration. A declaration cannot prove account/retention isolation; verify it when provisioning. Explicit storage key pairs are optional for future SDK workload identity. Settings perform no network calls. The API manages PostgreSQL lifecycle/readiness and OIDC authentication; workers, object storage and business operations remain incomplete.
+### PDF upload API
+
+Before upload endpoints can accept files, configure `OBJECT_STORAGE_ENDPOINT` and `OBJECT_STORAGE_BUCKET` for the API, and enable object versioning on that bucket. Configure `OBJECT_STORAGE_PUBLIC_ENDPOINT` when the browser cannot reach the API's private endpoint (for example, a host-visible `http://localhost:9000` while the API runs in Compose). The upload signer is restricted to PDF PUTs; bearer tokens are never sent to object storage. Completion reads and pins the exact uploaded version, checks the expected size and `%PDF-` signature, computes SHA-256, then copies that version to a generated immutable document key. A non-versioned bucket fails closed.
+
+`003_upload_sessions.sql` creates temporary upload state separate from verified documents. Run `python -m app.storage.postgres.migrate` after configuring PostgreSQL. This repository does not yet include a local S3-compatible Compose service; until one is configured, upload endpoints return a clear `503` while other database-backed API reads can operate. Expired staging-object cleanup and orphan reconciliation are follow-up worker tasks.
+
+Blank optional `.env` values are ignored for local scaffolding. Production validation requires configured database/broker/Redis, real model mode, HTTPS OIDC, Chroma host, and HTTPS object/journal endpoints with an independent journal declaration. A declaration cannot prove account/retention isolation; verify it when provisioning. Explicit storage key pairs are optional for future SDK workload identity. Settings perform no network calls. The API manages PostgreSQL lifecycle/readiness and OIDC authentication; the upload adapter is implemented, while ingestion/answer workers and broker publishing remain incomplete.
 
 ### PostgreSQL schema
 
@@ -118,4 +124,4 @@ Copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml`, set the pri
 
 The UI provides PDF signature/size validation and presigned upload transfer, owner-scoped document status/pagination, multi-document questions with job status and page/source excerpts, job filtering/history/cancellation, failed-ingestion retry, and confirmation-gated deletion. The access token is sent only to FastAPI; signed upload targets use a separate HTTP client without the Bearer header. UI error text, filenames, model answers, and excerpts are rendered as plain text. App-held cursor, job, and widget state is cleared on logout or reauthentication.
 
-The upload screen sends its file and the other screens call their documented `/api/v1` operations. Those backend operations currently return `501`; this is a visible API capability boundary, not an end-to-end functioning chatbot yet. The UI uses explicit refresh actions for job status and does not claim that upload, ingestion, retrieval, answer generation, retry, or deletion has completed until the API returns those results.
+The upload, document list/detail/download, and job list/status API operations are implemented. Accepted uploads create a queued ingestion job and a transactional outbox event, but no publisher or worker consumes them yet, so processing does not advance automatically. Chat, retry, cancellation and deletion still return `501`. The UI uses explicit refresh actions and does not present queued work as completed.

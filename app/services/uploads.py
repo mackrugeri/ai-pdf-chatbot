@@ -81,15 +81,18 @@ class UploadService:
 
     async def complete(self, owner_id: UUID, upload_id: UUID, key: str) -> UploadCompleted:
         key_hash = _digest(key)
+        request_hash = _request_digest({"upload_id": str(upload_id)})
         async with self._pool.connection() as connection:
             cursor = await connection.execute(
                 """SELECT request_digest, resource_id FROM idempotency_receipts
                    WHERE owner_id=%s AND operation='uploads.complete' AND key_digest=%s
-                   AND resource_id=%s AND (expires_at IS NULL OR expires_at > now())""",
-                (owner_id, key_hash, upload_id),
+                   AND (expires_at IS NULL OR expires_at > now())""",
+                (owner_id, key_hash),
             )
             receipt = await cursor.fetchone()
             if receipt:
+                if receipt[0].strip() != request_hash or receipt[1] != upload_id:
+                    raise APIError(409, "IDEMPOTENCY_CONFLICT", "The idempotency key was used for a different request.")
                 return await self._completion_result(connection, owner_id, upload_id)
             cursor = await connection.execute(
                 """SELECT document_id, original_filename, expected_size_bytes, staging_key,
@@ -117,7 +120,7 @@ class UploadService:
             raise APIError(503, "OBJECT_STORAGE_UNAVAILABLE", "File storage could not verify the upload.", retryable=True) from None
         return await self._persist_completion(
             owner_id, upload_id, document_id, filename, expected_size, staging_key,
-            uploaded.version_id, sha256, target_key, final_version, key_hash,
+            uploaded.version_id, sha256, target_key, final_version, key_hash, request_hash,
         )
 
     async def _completion_result(self, connection, owner_id: UUID, upload_id: UUID) -> UploadCompleted:
@@ -146,7 +149,7 @@ class UploadService:
         return UploadCompleted(document_id=document_id, job_id=job[0] if job else None)
 
     async def _persist_completion(self, owner_id, upload_id, document_id, filename,
-        expected_size, staging_key, source_version, sha256, target_key, final_version, key_hash):
+        expected_size, staging_key, source_version, sha256, target_key, final_version, key_hash, request_hash):
         job_id = uuid4()
         try:
             async with self._pool.connection() as connection, connection.transaction():
@@ -159,6 +162,21 @@ class UploadService:
                     raise APIError(404, "UPLOAD_NOT_FOUND", "Upload session was not found.")
                 if row[0] != "awaiting_upload":
                     return await self._completion_result(connection, owner_id, upload_id)
+                await connection.execute(
+                    """INSERT INTO idempotency_receipts
+                       (id,owner_id,operation,key_digest,request_digest,resource_type,resource_id)
+                       VALUES (%s,%s,'uploads.complete',%s,%s,'document',%s)
+                       ON CONFLICT (owner_id,operation,key_digest) DO NOTHING""",
+                    (uuid4(), owner_id, key_hash, request_hash, upload_id),
+                )
+                cursor = await connection.execute(
+                    """SELECT request_digest,resource_id FROM idempotency_receipts
+                       WHERE owner_id=%s AND operation='uploads.complete' AND key_digest=%s""",
+                    (owner_id, key_hash),
+                )
+                receipt = await cursor.fetchone()
+                if receipt[0].strip() != request_hash or receipt[1] != upload_id:
+                    raise APIError(409, "IDEMPOTENCY_CONFLICT", "The idempotency key was used for a different request.")
                 cursor = await connection.execute(
                     "SELECT id FROM documents WHERE owner_id=%s AND sha256=%s AND deleted_at IS NULL",
                     (owner_id, sha256),
@@ -168,13 +186,6 @@ class UploadService:
                     await connection.execute(
                         "UPDATE upload_sessions SET state='duplicate', staging_version_id=%s, sha256=%s, updated_at=now() WHERE id=%s",
                         (source_version, sha256, upload_id),
-                    )
-                    await connection.execute(
-                        """INSERT INTO idempotency_receipts
-                           (id,owner_id,operation,key_digest,request_digest,resource_type,resource_id)
-                           VALUES (%s,%s,'uploads.complete',%s,%s,'document',%s)
-                           ON CONFLICT (owner_id,operation,key_digest) DO NOTHING""",
-                        (uuid4(), owner_id, key_hash, sha256, upload_id),
                     )
                     return UploadCompleted(document_id=existing[0], duplicate=True)
                 await connection.execute(
@@ -192,13 +203,6 @@ class UploadService:
                     """INSERT INTO outbox_events (id,job_id,event_type,payload)
                        VALUES (%s,%s,'job.queued',jsonb_build_object('job_id',%s::text,'document_id',%s::text))""",
                     (uuid4(), job_id, job_id, document_id),
-                )
-                await connection.execute(
-                    """INSERT INTO idempotency_receipts
-                       (id,owner_id,operation,key_digest,request_digest,resource_type,resource_id)
-                       VALUES (%s,%s,'uploads.complete',%s,%s,'document',%s)
-                       ON CONFLICT (owner_id,operation,key_digest) DO NOTHING""",
-                    (uuid4(), owner_id, key_hash, sha256, upload_id),
                 )
                 await connection.execute(
                     "UPDATE upload_sessions SET state='completed', staging_version_id=%s, sha256=%s, updated_at=now() WHERE id=%s",
