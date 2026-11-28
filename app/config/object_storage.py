@@ -10,6 +10,9 @@ from app.config.base import EnvironmentSettings, require_secret, service_url
 
 class ObjectStorageSettings(EnvironmentSettings):
     object_storage_endpoint: str | None = None
+    # Optional browser-reachable endpoint used only in signed URLs. The API
+    # continues to use object_storage_endpoint for its private S3 connection.
+    object_storage_public_endpoint: str | None = None
     object_storage_bucket: str | None = None
     object_storage_region: str = Field(default="us-east-1", min_length=1)
     object_storage_access_key: SecretStr | None = None
@@ -22,7 +25,7 @@ class ObjectStorageSettings(EnvironmentSettings):
     deletion_journal_secret_key: SecretStr | None = None
     deletion_journal_independent: bool = False
 
-    @field_validator("object_storage_endpoint", "deletion_journal_endpoint")
+    @field_validator("object_storage_endpoint", "object_storage_public_endpoint", "deletion_journal_endpoint")
     @classmethod
     def validate_object_endpoint(cls, value):
         if value is not None:
@@ -92,6 +95,8 @@ class ObjectStorageSettings(EnvironmentSettings):
                 raise ValueError(
                     f"{label} endpoint and bucket must be configured together"
                 )
+        if self.object_storage_public_endpoint and not self.object_storage_endpoint:
+            raise ValueError("A public object endpoint requires a private endpoint")
         if self.object_storage_endpoint and (
             self.object_storage_endpoint,
             self.object_storage_bucket,
