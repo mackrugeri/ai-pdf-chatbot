@@ -79,6 +79,15 @@ class S3ObjectStore:
             HttpMethod="PUT",
         )
 
+    async def presign_get(self, key: str, version_id: str) -> str:
+        return await self._call(
+            self._signer.generate_presigned_url,
+            "get_object",
+            Params={"Bucket": self._bucket, "Key": key, "VersionId": version_id},
+            ExpiresIn=self._settings.object_storage_signed_url_ttl_seconds,
+            HttpMethod="GET",
+        )
+
     async def inspect_upload(self, key: str) -> UploadedObject:
         response = await self._call(self._client.head_object, Bucket=self._bucket, Key=key)
         version = response.get("VersionId")
