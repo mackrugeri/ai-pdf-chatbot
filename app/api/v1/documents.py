@@ -1,10 +1,12 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
+from psycopg import Error as PsycopgError
+from psycopg_pool import PoolTimeout
 
-from app.api.dependencies import idempotency_key, pagination, require_scopes
-from app.api.errors import not_implemented
+from app.api.dependencies import Principal, idempotency_key, pagination, require_principal, require_scopes
+from app.api.errors import APIError, not_implemented
 from app.schemas.common import JobAccepted, Pagination
 from app.schemas.documents import DocumentList, DocumentResponse, DownloadResponse
 
@@ -15,9 +17,14 @@ router = APIRouter(prefix="/documents", tags=["documents"])
     "", response_model=DocumentList, dependencies=[Depends(require_scopes("pdf:read"))]
 )
 async def list_documents(
+    request: Request,
     page: Annotated[Pagination, Depends(pagination)],
+    principal: Annotated[Principal, Depends(require_principal)],
 ) -> DocumentList:
-    not_implemented("Owner-scoped document listing")
+    try:
+        return await _repository(request).list(principal.owner_id, page)
+    except (PsycopgError, PoolTimeout):
+        raise APIError(503, "DATABASE_UNAVAILABLE", "Document storage is temporarily unavailable.", retryable=True) from None
 
 
 @router.get(
@@ -25,8 +32,15 @@ async def list_documents(
     response_model=DocumentResponse,
     dependencies=[Depends(require_scopes("pdf:read"))],
 )
-async def get_document(document_id: UUID) -> DocumentResponse:
-    not_implemented("Document lookup")
+async def get_document(
+    request: Request,
+    document_id: UUID,
+    principal: Annotated[Principal, Depends(require_principal)],
+) -> DocumentResponse:
+    try:
+        return await _repository(request).get(principal.owner_id, document_id)
+    except (PsycopgError, PoolTimeout):
+        raise APIError(503, "DATABASE_UNAVAILABLE", "Document storage is temporarily unavailable.", retryable=True) from None
 
 
 @router.get(
@@ -58,3 +72,12 @@ async def retry_document(
 )
 async def delete_document(document_id: UUID) -> JobAccepted:
     not_implemented("Journal-protected document deletion")
+
+
+def _repository(request: Request):
+    pool = getattr(request.app.state, "database_pool", None)
+    if pool is None:
+        raise APIError(503, "DATABASE_UNAVAILABLE", "Document storage is not configured.")
+    from app.storage.postgres.documents import DocumentRepository
+
+    return DocumentRepository(pool)
