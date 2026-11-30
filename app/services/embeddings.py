@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import math
 import re
+
 from app.config.models import ModelSettings
 
 FAKE_EMBEDDING_DIMENSIONS = 384
@@ -36,7 +37,9 @@ class EmbeddingProvider:
     def identity(self) -> str:
         if self._settings.model_backend == "fake":
             return f"fake-hash-v1:{FAKE_EMBEDDING_DIMENSIONS}"
-        return f"ollama:{self._settings.embedding_model}:{self._settings.ollama_ingestion_embedding_url}"
+        # Endpoint is deployment configuration; moving the same model between
+        # CPU and GPU hosts must preserve the index identity.
+        return f"ollama:{self._settings.embedding_model}"
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
         vectors: list[list[float]] = []
@@ -51,10 +54,13 @@ class EmbeddingProvider:
                         batch,
                         show_progress=False,
                     )
-                except Exception as exc:  # noqa: BLE001 - provider error is sanitized
+                except Exception as exc:
                     raise EmbeddingProviderError("Embedding provider request failed") from exc
-                vectors.extend([list(vector) for vector in result])
-            _validate_vectors(vectors[-len(batch) :], len(batch))
+                batch_vectors = [list(vector) for vector in result]
+                _validate_vectors(batch_vectors, len(batch))
+                vectors.extend(batch_vectors)
+            if self._model is None:
+                _validate_vectors(vectors[-len(batch) :], len(batch))
         return vectors
 
 

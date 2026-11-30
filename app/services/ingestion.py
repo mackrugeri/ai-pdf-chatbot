@@ -50,6 +50,7 @@ class IngestionService:
         lease = await self._jobs.claim_ingestion(job_id, self._settings.job_lease_seconds)
         if lease is None:
             return False
+        logger.info("Ingestion started job_id=%s attempt=%d", job_id, lease.attempt_count)
         version_id: UUID | None = None
         namespace = ""
         completed = False
@@ -99,6 +100,15 @@ class IngestionService:
                     job_id, lease.lease_token, progress, total_progress
                 ):
                     raise LeaseLost
+            stored_count = await asyncio.to_thread(
+                self._vectors.count_attempt,
+                fingerprint,
+                str(lease.owner_id),
+                str(lease.document_id),
+                str(lease.lease_token),
+            )
+            if stored_count != len(chunks):
+                raise ChromaUnavailable("Chroma count did not match the indexed chunk count")
             completed = await self._repository.succeed(
                 job_id, lease.lease_token, lease.document_id, version_id, namespace,
                 extracted.page_count, extracted.textless_page_count,
@@ -107,6 +117,13 @@ class IngestionService:
             if not completed:
                 await self._cleanup(fingerprint, lease.owner_id, lease.document_id, lease.lease_token)
                 logger.warning("Ingestion lease lost before publication job_id=%s", job_id)
+            else:
+                logger.info(
+                    "Ingestion completed job_id=%s pages=%d chunks=%d",
+                    job_id,
+                    extracted.page_count,
+                    len(chunks),
+                )
             return completed
         except PermanentIngestionError as exc:
             code, permanent = exc.code, True

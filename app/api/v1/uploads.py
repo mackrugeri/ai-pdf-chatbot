@@ -5,7 +5,12 @@ from fastapi import APIRouter, Depends, Request, status
 from psycopg import Error as PsycopgError
 from psycopg_pool import PoolTimeout
 
-from app.api.dependencies import Principal, idempotency_key, require_principal, require_scopes
+from app.api.dependencies import (
+    Principal,
+    idempotency_key,
+    require_principal,
+    require_scopes,
+)
 from app.api.errors import APIError
 from app.schemas.documents import UploadCompleted, UploadCreated, UploadRequest
 from app.services.uploads import UploadService
@@ -59,4 +64,7 @@ def _upload_service(request: Request) -> UploadService:
         raise APIError(503, "DATABASE_UNAVAILABLE", "Upload service is not configured.")
     if store is None:
         raise APIError(503, "OBJECT_STORAGE_UNAVAILABLE", "File storage is not configured.")
-    return UploadService(pool, store, settings.object_storage_signed_url_ttl_seconds)
+    return UploadService(
+        pool, store, settings.object_storage_signed_url_ttl_seconds,
+        settings.job_max_retries + 1,
+    )

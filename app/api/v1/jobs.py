@@ -5,7 +5,12 @@ from fastapi import APIRouter, Depends, Query, Request
 from psycopg import Error as PsycopgError
 from psycopg_pool import PoolTimeout
 
-from app.api.dependencies import Principal, pagination, require_principal, require_scopes
+from app.api.dependencies import (
+    Principal,
+    pagination,
+    require_principal,
+    require_scopes,
+)
 from app.api.errors import APIError, not_implemented
 from app.schemas.common import JobAccepted, JobStatus, JobType, Pagination
 from app.schemas.jobs import JobList, JobResponse

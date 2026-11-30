@@ -27,10 +27,12 @@ def _request_digest(payload: dict) -> str:
 
 
 class UploadService:
-    def __init__(self, pool: DatabasePool, store: S3ObjectStore, signed_ttl: int) -> None:
+    def __init__(self, pool: DatabasePool, store: S3ObjectStore, signed_ttl: int,
+                 max_attempts: int = 3) -> None:
         self._pool = pool
         self._store = store
         self._signed_ttl = signed_ttl
+        self._max_attempts = max_attempts
 
     async def initiate(self, owner_id: UUID, body: UploadRequest, key: str) -> UploadCreated:
         request_hash = _request_digest(body.model_dump(mode="json"))
@@ -195,9 +197,9 @@ class UploadService:
                     (document_id, owner_id, filename, expected_size, sha256, target_key, final_version),
                 )
                 await connection.execute(
-                    """INSERT INTO jobs (id,owner_id,document_id,job_type,state)
-                       VALUES (%s,%s,%s,'ingestion','queued')""",
-                    (job_id, owner_id, document_id),
+                    """INSERT INTO jobs (id,owner_id,document_id,job_type,state,max_attempts)
+                       VALUES (%s,%s,%s,'ingestion','queued',%s)""",
+                    (job_id, owner_id, document_id, self._max_attempts),
                 )
                 await connection.execute(
                     """INSERT INTO outbox_events (id,job_id,event_type,payload)

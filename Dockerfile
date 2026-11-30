@@ -31,6 +31,6 @@ COPY --from=builder /opt/venv /opt/venv
 WORKDIR /app
 COPY --chown=appuser:appuser . /app
 USER appuser
-# Only the API shell exists; service/auth integrations remain unimplemented.
+# API and Celery worker entry points share this CPU-capable runtime image.
 EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

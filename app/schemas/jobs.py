@@ -1,6 +1,8 @@
 from datetime import datetime
 from uuid import UUID
 
+from pydantic import Field
+
 from app.schemas.chat import ChatResult
 from app.schemas.common import APIModel, ErrorDetail, JobStatus, JobType
 
@@ -13,6 +15,8 @@ class JobSummary(APIModel):
     updated_at: datetime
     expires_at: datetime | None = None
     result_available: bool = False
+    progress_current: int = Field(default=0, ge=0)
+    progress_total: int | None = Field(default=None, ge=0)
 
 
 class JobResponse(JobSummary):

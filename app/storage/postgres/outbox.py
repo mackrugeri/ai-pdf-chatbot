@@ -24,7 +24,6 @@ class OutboxRepository:
         self._pool = pool
 
     async def claim(self, limit: int = 20, lease_seconds: int = 60) -> list[OutboxMessage]:
-        token_by_id: dict[UUID, UUID] = {}
         async with self._pool.connection() as connection, connection.transaction():
             cursor = await connection.execute(
                 """SELECT e.id,e.job_id,j.job_type,e.payload,e.attempts

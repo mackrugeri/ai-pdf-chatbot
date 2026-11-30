@@ -58,7 +58,7 @@ services:
   rabbitmq:
     <<: *service-defaults
     image: ${RABBITMQ_IMAGE:-rabbitmq:4-management-alpine@sha256:fa8746831e6096fc9111365960e1e56871dd5d0d362af67fd48bd8d156aba818}
-    profiles: [jobs]
+    profiles: [jobs, ingestion]
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-aipdf}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}
@@ -79,7 +79,7 @@ services:
   chroma:
     <<: *service-defaults
     image: ${CHROMA_IMAGE:-chromadb/chroma:1.5.9@sha256:1e0b73a187a28757c572acba508c46f48c9e8b0acaf5c20e6d95cdedce1acdf6}
-    profiles: [vectors]
+    profiles: [vectors, ingestion]
     ports:
       - "127.0.0.1:${CHROMA_PORT:-8001}:8000"
     volumes:
@@ -162,6 +162,84 @@ services:
       - no-new-privileges:true
     cap_drop: [ALL]
     # Database connectivity is managed by the API lifespan; schema changes are explicit.
+
+  dispatcher:
+    build:
+      context: .
+      target: runtime
+    image: ai-pdf-chatbot:dev
+    profiles: [ingestion]
+    env_file:
+      - path: .env
+        required: false
+    init: true
+    command: ["python", "-m", "app.worker.dispatcher"]
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-aipdf}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-aipdf}
+      BROKER_URL: amqp://${RABBITMQ_USER:-aipdf}:${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}@rabbitmq:5672/${RABBITMQ_VHOST:-aipdf}
+      OUTBOX_POLL_SECONDS: ${OUTBOX_POLL_SECONDS:-1}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+
+  ingestion-worker:
+    build:
+      context: .
+      target: runtime
+    image: ai-pdf-chatbot:dev
+    profiles: [ingestion]
+    env_file:
+      - path: .env
+        required: false
+    init: true
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command:
+      - celery
+      - -A
+      - app.worker.celery_app:celery_app
+      - worker
+      - -Q
+      - ${INGESTION_QUEUE:-ingestion}
+      - --loglevel=INFO
+      - --concurrency
+      - ${WORKER_CONCURRENCY:-1}
+      - --prefetch-multiplier
+      - ${WORKER_PREFETCH_COUNT:-1}
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-aipdf}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-aipdf}
+      BROKER_URL: amqp://${RABBITMQ_USER:-aipdf}:${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}@rabbitmq:5672/${RABBITMQ_VHOST:-aipdf}
+      OBJECT_STORAGE_ENDPOINT: ${DOCKER_OBJECT_STORAGE_ENDPOINT:-${OBJECT_STORAGE_ENDPOINT:-}}
+      CHROMA_HOST: chroma
+      CHROMA_PORT: "8000"
+      MODEL_BACKEND: ${MODEL_BACKEND:-fake}
+      OLLAMA_INGESTION_EMBEDDING_URL: ${DOCKER_OLLAMA_INGESTION_EMBEDDING_URL:-http://host.docker.internal:11434}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-nomic-embed-text}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
+      WORKER_PREFETCH_COUNT: ${WORKER_PREFETCH_COUNT:-1}
+      JOB_LEASE_SECONDS: ${JOB_LEASE_SECONDS:-600}
+      INGESTION_MAX_PAGES: ${INGESTION_MAX_PAGES:-500}
+      INGESTION_CHUNK_CHARACTERS: ${INGESTION_CHUNK_CHARACTERS:-1600}
+      INGESTION_CHUNK_OVERLAP_CHARACTERS: ${INGESTION_CHUNK_OVERLAP_CHARACTERS:-160}
+      INGESTION_EMBEDDING_BATCH_SIZE: ${INGESTION_EMBEDDING_BATCH_SIZE:-32}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      chroma:
+        condition: service_started
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    mem_limit: 2g
 
   workspace:
     build:

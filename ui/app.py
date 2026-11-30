@@ -288,6 +288,10 @@ def _jobs_page(api: APIClient) -> None:
             columns[3].caption(
                 "Result ready" if job.get("result_available") else "No result yet"
             )
+            current = job.get("progress_current")
+            total = job.get("progress_total")
+            if isinstance(current, int) and isinstance(total, int) and total > 0:
+                st.progress(min(current / total, 1.0), text=f"Progress: {current} / {total}")
             if job_id and st.button("View details", key=f"aipdf_job_{job_id}"):
                 st.session_state["aipdf_selected_job_id"] = job_id
                 st.rerun()
@@ -324,6 +328,10 @@ def _jobs_page(api: APIClient) -> None:
             f"{str(job.get('type', 'job')).title()} · "
             f"{str(job.get('state', 'unknown')).replace('_', ' ').title()}"
         )
+        current = job.get("progress_current")
+        total = job.get("progress_total")
+        if isinstance(current, int) and isinstance(total, int) and total > 0:
+            st.progress(min(current / total, 1.0), text=f"Progress: {current} / {total}")
         error = job.get("error")
         if isinstance(error, dict):
             st.text(str(error.get("message", "The job failed.")))

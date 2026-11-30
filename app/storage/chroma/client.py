@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from threading import Lock
+
 from app.config.chroma import ChromaSettings
 
 
@@ -13,29 +15,40 @@ class ChromaClient:
     def __init__(self, settings: ChromaSettings) -> None:
         if not settings.chroma_host:
             raise ValueError("CHROMA_HOST is required for ingestion")
+        self._settings = settings
+        self._instance = None
+        self._lock = Lock()
+
+    def _get_client(self):
+        if self._instance is not None:
+            return self._instance
         import chromadb
         from chromadb.config import Settings as ChromaClientSettings
 
         headers = None
+        settings = self._settings
         if settings.chroma_auth_token:
             headers = {"Authorization": f"Bearer {settings.chroma_auth_token.get_secret_value()}"}
         client_settings = ChromaClientSettings(
             anonymized_telemetry=False,
-            chroma_query_request_timeout_seconds=int(settings.chroma_timeout_seconds),
-            chroma_logservice_request_timeout_seconds=int(settings.chroma_timeout_seconds),
+            chroma_query_request_timeout_seconds=max(1, int(settings.chroma_timeout_seconds)),
+            chroma_logservice_request_timeout_seconds=max(1, int(settings.chroma_timeout_seconds)),
         )
         try:
-            self._client = chromadb.HttpClient(
-                host=settings.chroma_host,
-                port=settings.chroma_port,
-                ssl=settings.chroma_ssl,
-                headers=headers,
-                settings=client_settings,
-                tenant=settings.chroma_tenant,
-                database=settings.chroma_database,
-            )
-        except Exception as exc:  # noqa: BLE001 - do not expose SDK/network details
+            with self._lock:
+                if self._instance is None:
+                    self._instance = chromadb.HttpClient(
+                        host=settings.chroma_host,
+                        port=settings.chroma_port,
+                        ssl=settings.chroma_ssl,
+                        headers=headers,
+                        settings=client_settings,
+                        tenant=settings.chroma_tenant,
+                        database=settings.chroma_database,
+                    )
+        except Exception as exc:
             raise ChromaUnavailable("Chroma client could not be initialized") from exc
+        return self._instance
 
     @staticmethod
     def collection_name(fingerprint: str) -> str:
@@ -43,7 +56,7 @@ class ChromaClient:
 
     def _collection(self, fingerprint: str):
         name = self.collection_name(fingerprint)
-        collection = self._client.get_or_create_collection(
+        collection = self._get_client().get_or_create_collection(
             name=name,
             metadata={"hnsw:space": "cosine", "embedding_fingerprint": fingerprint},
         )
@@ -65,12 +78,12 @@ class ChromaClient:
             )
         except ChromaUnavailable:
             raise
-        except Exception as exc:  # noqa: BLE001 - do not leak provider response details
+        except Exception as exc:
             raise ChromaUnavailable("Chroma vector upsert failed") from exc
 
     def delete_attempt(self, fingerprint: str, owner_id: str, document_id: str, attempt_id: str) -> None:
         try:
-            collection = self._client.get_collection(name=self.collection_name(fingerprint))
+            collection = self._get_client().get_collection(name=self.collection_name(fingerprint))
             collection.delete(
                 where={"$and": [
                     {"owner_id": owner_id},
@@ -78,7 +91,7 @@ class ChromaClient:
                     {"attempt_id": attempt_id},
                 ]}
             )
-        except Exception as exc:  # noqa: BLE001 - best-effort attempt cleanup
+        except Exception as exc:
             try:
                 from chromadb.errors import NotFoundError
             except ImportError:
@@ -86,3 +99,17 @@ class ChromaClient:
             if isinstance(exc, NotFoundError):
                 return
             raise ChromaUnavailable("Chroma attempt cleanup failed") from exc
+
+    def count_attempt(self, fingerprint: str, owner_id: str,
+                      document_id: str, attempt_id: str) -> int:
+        try:
+            collection = self._collection(fingerprint)
+            return collection.count(
+                where={"$and": [
+                    {"owner_id": owner_id},
+                    {"document_id": document_id},
+                    {"attempt_id": attempt_id},
+                ]}
+            )
+        except Exception as exc:
+            raise ChromaUnavailable("Chroma attempt count verification failed") from exc

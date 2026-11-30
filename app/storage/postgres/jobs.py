@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
 from uuid import UUID, uuid4
 
 from app.api.errors import APIError
@@ -39,9 +38,16 @@ class JobRepository:
                 (job_id,),
             )
             row = await cursor.fetchone()
-            if row is None or row[1] is None or row[4] in {'deleting', 'deleted'}:
+            if row is None or row[1] is None:
                 return None
             owner_id, document_id, attempts, max_attempts, _ = row
+            if row[4] in {"deleting", "deleted"}:
+                await connection.execute(
+                    """UPDATE jobs SET state='cancelled',lease_token=NULL,lease_expires_at=NULL,
+                       completed_at=now(),updated_at=now() WHERE id=%s""",
+                    (job_id,),
+                )
+                return None
             if attempts >= max_attempts:
                 await connection.execute(
                     """UPDATE jobs SET state='failed',error_code='RETRY_LIMIT_REACHED',
@@ -107,7 +113,7 @@ class JobRepository:
                      delay, terminal, job_id),
                 )
                 await connection.execute(
-                    "UPDATE documents SET state=%s,updated_at=now() WHERE id=%s AND state<>'deleted'",
+                    "UPDATE documents SET state=%s,updated_at=now() WHERE id=%s AND state IN ('processing','queued')",
                     ('failed' if terminal else 'queued', document_id),
                 )
                 if not terminal:
@@ -126,17 +132,19 @@ class JobRepository:
             if position:
                 created_at, job_id = position
                 cursor = await connection.execute(
-                    """SELECT id, job_type, state, created_at, updated_at, result_key
-                       FROM jobs WHERE owner_id=%s AND (%s IS NULL OR state=%s)
-                         AND (%s IS NULL OR job_type=%s) AND (created_at,id)<(%s,%s)
+                    """SELECT id, job_type, state, created_at, updated_at, result_key,
+                              progress_current,progress_total
+                       FROM jobs WHERE owner_id=%s AND (%s::text IS NULL OR state=%s)
+                         AND (%s::text IS NULL OR job_type=%s) AND (created_at,id)<(%s,%s)
                        ORDER BY created_at DESC,id DESC LIMIT %s""",
                     (owner_id, state, state, job_type, job_type, created_at, job_id, page.limit + 1),
                 )
             else:
                 cursor = await connection.execute(
-                    """SELECT id, job_type, state, created_at, updated_at, result_key
-                       FROM jobs WHERE owner_id=%s AND (%s IS NULL OR state=%s)
-                         AND (%s IS NULL OR job_type=%s)
+                    """SELECT id, job_type, state, created_at, updated_at, result_key,
+                              progress_current,progress_total
+                       FROM jobs WHERE owner_id=%s AND (%s::text IS NULL OR state=%s)
+                         AND (%s::text IS NULL OR job_type=%s)
                        ORDER BY created_at DESC,id DESC LIMIT %s""",
                     (owner_id, state, state, job_type, job_type, page.limit + 1),
                 )
@@ -145,7 +153,8 @@ class JobRepository:
         rows = rows[:page.limit]
         items = [
             JobSummary(id=row[0], type=row[1], state=row[2], created_at=row[3],
-                       updated_at=row[4], result_available=row[5] is not None)
+                       updated_at=row[4], result_available=row[5] is not None,
+                       progress_current=row[6],progress_total=row[7])
             for row in rows
         ]
         next_cursor = _encode_cursor(rows[-1][3], rows[-1][0]) if has_more and rows else None
@@ -154,7 +163,8 @@ class JobRepository:
     async def get(self, owner_id: UUID, job_id: UUID) -> JobResponse:
         async with self._pool.connection() as connection:
             cursor = await connection.execute(
-                """SELECT id,job_type,state,created_at,updated_at,result_key,error_code
+                """SELECT id,job_type,state,created_at,updated_at,result_key,error_code,
+                          progress_current,progress_total
                    FROM jobs WHERE id=%s AND owner_id=%s""",
                 (job_id, owner_id),
             )
@@ -168,5 +178,6 @@ class JobRepository:
             error = ErrorDetail(code=row[6], message="The job could not be completed.")
         return JobResponse(
             id=row[0], type=row[1], state=row[2], created_at=row[3], updated_at=row[4],
-            result_available=row[5] is not None, result=None, error=error,
+            result_available=row[5] is not None, progress_current=row[7],
+            progress_total=row[8], result=None, error=error,
         )

@@ -40,7 +40,8 @@ class DocumentRepository:
             if cursor_value:
                 created_at, document_id = cursor_value
                 cursor = await connection.execute(
-                    """SELECT id, original_filename, state, page_count, created_at, updated_at
+                    """SELECT id, original_filename, state, page_count, textless_page_count,
+                              chunk_count,created_at,updated_at
                        FROM documents WHERE owner_id=%s AND deleted_at IS NULL
                          AND (created_at, id) < (%s, %s)
                        ORDER BY created_at DESC, id DESC LIMIT %s""",
@@ -48,7 +49,8 @@ class DocumentRepository:
                 )
             else:
                 cursor = await connection.execute(
-                    """SELECT id, original_filename, state, page_count, created_at, updated_at
+                    """SELECT id, original_filename, state, page_count, textless_page_count,
+                              chunk_count,created_at,updated_at
                        FROM documents WHERE owner_id=%s AND deleted_at IS NULL
                        ORDER BY created_at DESC, id DESC LIMIT %s""",
                     (owner_id, page.limit + 1),
@@ -59,18 +61,19 @@ class DocumentRepository:
         items = [
             DocumentResponse(
                 id=row[0], original_filename=row[1], status=DocumentStatus(row[2]),
-                page_count=row[3], textless_page_count=0, chunk_count=0,
-                created_at=row[4], updated_at=row[5],
+                page_count=row[3], textless_page_count=row[4], chunk_count=row[5],
+                created_at=row[6], updated_at=row[7],
             )
             for row in rows
         ]
-        next_cursor = _encode_cursor(rows[-1][4], rows[-1][0]) if has_more and rows else None
+        next_cursor = _encode_cursor(rows[-1][6], rows[-1][0]) if has_more and rows else None
         return DocumentList(items=items, next_cursor=next_cursor)
 
     async def get(self, owner_id: UUID, document_id: UUID) -> DocumentResponse:
         async with self._pool.connection() as connection:
             cursor = await connection.execute(
-                """SELECT id, original_filename, state, page_count, created_at, updated_at
+                """SELECT id, original_filename, state, page_count, textless_page_count,
+                          chunk_count,created_at,updated_at
                    FROM documents WHERE id=%s AND owner_id=%s AND deleted_at IS NULL""",
                 (document_id, owner_id),
             )
@@ -79,8 +82,8 @@ class DocumentRepository:
             raise APIError(404, "DOCUMENT_NOT_FOUND", "Document was not found.")
         return DocumentResponse(
             id=row[0], original_filename=row[1], status=DocumentStatus(row[2]),
-            page_count=row[3], textless_page_count=0, chunk_count=0,
-            created_at=row[4], updated_at=row[5],
+            page_count=row[3], textless_page_count=row[4], chunk_count=row[5],
+            created_at=row[6], updated_at=row[7],
         )
 
     async def get_object_reference(self, owner_id: UUID, document_id: UUID) -> tuple[str, str]:

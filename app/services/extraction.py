@@ -34,7 +34,7 @@ def extract_pdf(pdf_bytes: bytes, max_pages: int) -> ExtractedPDF:
         raise PermanentIngestionError("INVALID_PDF")
     try:
         document = fitz.open(stream=pdf_bytes, filetype="pdf")
-    except Exception as exc:  # noqa: BLE001 - provider parser errors are sanitized
+    except Exception as exc:
         raise PermanentIngestionError("PDF_PARSE_FAILED") from exc
     try:
         if document.needs_pass:
@@ -50,7 +50,7 @@ def extract_pdf(pdf_bytes: bytes, max_pages: int) -> ExtractedPDF:
         for index in range(page_count):
             try:
                 text = document.load_page(index).get_text("text", sort=True)
-            except Exception as exc:  # noqa: BLE001 - fail the document, not the worker
+            except Exception as exc:
                 raise PermanentIngestionError("PDF_PAGE_PARSE_FAILED") from exc
             text = text.replace("\x00", "").strip()
             if text:
