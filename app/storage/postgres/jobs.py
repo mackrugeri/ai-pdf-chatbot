@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from app.api.errors import APIError
 from app.schemas.common import JobStatus, JobType, Pagination
@@ -12,9 +13,111 @@ from app.storage.postgres.connection import DatabasePool
 from app.storage.postgres.documents import _decode_cursor, _encode_cursor
 
 
+@dataclass(frozen=True)
+class IngestionLease:
+    job_id: UUID
+    owner_id: UUID
+    document_id: UUID
+    lease_token: UUID
+    attempt_count: int
+    max_attempts: int
+
+
 class JobRepository:
     def __init__(self, pool: DatabasePool) -> None:
         self._pool = pool
+
+    async def claim_ingestion(self, job_id: UUID, lease_seconds: int) -> IngestionLease | None:
+        token = uuid4()
+        async with self._pool.connection() as connection, connection.transaction():
+            cursor = await connection.execute(
+                """SELECT j.owner_id,j.document_id,j.attempt_count,j.max_attempts,d.state
+                   FROM jobs j JOIN documents d ON d.id=j.document_id AND d.owner_id=j.owner_id
+                   WHERE j.id=%s AND j.job_type='ingestion'
+                     AND j.state IN ('queued','retrying') AND j.available_at<=now()
+                   FOR UPDATE OF j""",
+                (job_id,),
+            )
+            row = await cursor.fetchone()
+            if row is None or row[1] is None or row[4] in {'deleting', 'deleted'}:
+                return None
+            owner_id, document_id, attempts, max_attempts, _ = row
+            if attempts >= max_attempts:
+                await connection.execute(
+                    """UPDATE jobs SET state='failed',error_code='RETRY_LIMIT_REACHED',
+                       completed_at=now(),updated_at=now() WHERE id=%s""",
+                    (job_id,),
+                )
+                await connection.execute(
+                    "UPDATE documents SET state='failed',updated_at=now() WHERE id=%s AND state<>'deleted'",
+                    (document_id,),
+                )
+                return None
+            cursor = await connection.execute(
+                """UPDATE jobs SET state='running',lease_token=%s,
+                   lease_expires_at=now()+(%s * interval '1 second'),heartbeat_at=now(),
+                   started_at=COALESCE(started_at,now()),attempt_count=attempt_count+1,
+                   updated_at=now() WHERE id=%s RETURNING attempt_count""",
+                (token, lease_seconds, job_id),
+            )
+            attempts = (await cursor.fetchone())[0]
+            await connection.execute(
+                "UPDATE documents SET state='processing',updated_at=now() WHERE id=%s AND state IN ('queued','processing')",
+                (document_id,),
+            )
+        return IngestionLease(job_id, owner_id, document_id, token, attempts, max_attempts)
+
+    async def heartbeat(self, job_id: UUID, token: UUID, lease_seconds: int) -> bool:
+        async with self._pool.connection() as connection:
+            cursor = await connection.execute(
+                """UPDATE jobs SET lease_expires_at=now()+(%s * interval '1 second'),
+                   heartbeat_at=now(),updated_at=now()
+                   WHERE id=%s AND state='running' AND lease_token=%s""",
+                (lease_seconds, job_id, token),
+            )
+            return cursor.rowcount == 1
+
+    async def set_progress(self, job_id: UUID, token: UUID, current: int, total: int) -> bool:
+        async with self._pool.connection() as connection:
+            cursor = await connection.execute(
+                """UPDATE jobs SET progress_current=%s,progress_total=%s,updated_at=now()
+                   WHERE id=%s AND state='running' AND lease_token=%s AND %s<=%s""",
+                (current, total, job_id, token, current, total),
+            )
+            return cursor.rowcount == 1
+
+    async def recover_expired_leases(self) -> int:
+        """Requeue work whose worker stopped heartbeating; stale deliveries are safe."""
+        async with self._pool.connection() as connection, connection.transaction():
+            cursor = await connection.execute(
+                """SELECT id,owner_id,document_id,attempt_count,max_attempts
+                   FROM jobs WHERE state='running' AND lease_expires_at<=now()
+                   ORDER BY lease_expires_at,id LIMIT 100 FOR UPDATE SKIP LOCKED"""
+            )
+            expired = await cursor.fetchall()
+            for job_id, _owner, document_id, attempts, max_attempts in expired:
+                terminal = attempts >= max_attempts
+                delay = min(300, 2 ** min(attempts, 8))
+                await connection.execute(
+                    """UPDATE jobs SET state=%s,error_code=%s,lease_token=NULL,
+                       lease_expires_at=NULL,available_at=now()+(%s * interval '1 second'),
+                       completed_at=CASE WHEN %s THEN now() ELSE NULL END,updated_at=now()
+                       WHERE id=%s""",
+                    ('failed' if terminal else 'retrying', 'WORKER_LEASE_EXPIRED' if terminal else None,
+                     delay, terminal, job_id),
+                )
+                await connection.execute(
+                    "UPDATE documents SET state=%s,updated_at=now() WHERE id=%s AND state<>'deleted'",
+                    ('failed' if terminal else 'queued', document_id),
+                )
+                if not terminal:
+                    await connection.execute(
+                        """INSERT INTO outbox_events(id,job_id,event_type,payload,available_at)
+                           VALUES (%s,%s,'job.queued',jsonb_build_object('job_id',%s::text),
+                             now()+(%s * interval '1 second'))""",
+                        (uuid4(), job_id, job_id, delay),
+                    )
+            return len(expired)
 
     async def list(self, owner_id: UUID, page: Pagination,
                    state: JobStatus | None = None, job_type: JobType | None = None) -> JobList:

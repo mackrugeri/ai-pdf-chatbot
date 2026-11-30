@@ -10,6 +10,8 @@ class BrokerSettings(EnvironmentSettings):
     broker_connect_timeout_seconds: float = Field(default=5, gt=0, le=60)
     broker_heartbeat_seconds: int = Field(default=30, ge=1, le=300)
     worker_prefetch_count: int = Field(default=1, ge=1, le=16)
+    job_lease_seconds: int = Field(default=600, ge=60, le=3600)
+    outbox_poll_seconds: float = Field(default=1, gt=0, le=30)
     job_max_retries: int = Field(default=3, ge=0, le=10)
     ingestion_queue: str = Field(default="ingestion", pattern=r"^[A-Za-z0-9_.-]+$")
     answer_queue: str = Field(default="answers", pattern=r"^[A-Za-z0-9_.-]+$")
