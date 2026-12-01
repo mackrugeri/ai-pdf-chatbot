@@ -22,6 +22,15 @@ class IngestionLease:
     max_attempts: int
 
 
+@dataclass(frozen=True)
+class AnswerLease:
+    job_id: UUID
+    owner_id: UUID
+    lease_token: UUID
+    attempt_count: int
+    max_attempts: int
+
+
 class JobRepository:
     def __init__(self, pool: DatabasePool) -> None:
         self._pool = pool
@@ -72,6 +81,35 @@ class JobRepository:
                 (document_id,),
             )
         return IngestionLease(job_id, owner_id, document_id, token, attempts, max_attempts)
+
+    async def claim_answer(self, job_id: UUID, lease_seconds: int) -> AnswerLease | None:
+        token = uuid4()
+        async with self._pool.connection() as connection, connection.transaction():
+            cursor = await connection.execute(
+                """SELECT owner_id,attempt_count,max_attempts FROM jobs
+                   WHERE id=%s AND job_type='answer' AND state IN ('queued','retrying')
+                     AND available_at<=now() FOR UPDATE""",
+                (job_id,),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                return None
+            owner_id, attempts, max_attempts = row
+            if attempts >= max_attempts:
+                await connection.execute(
+                    "UPDATE jobs SET state='failed',error_code='RETRY_LIMIT_REACHED',completed_at=now(),updated_at=now() WHERE id=%s",
+                    (job_id,),
+                )
+                return None
+            cursor = await connection.execute(
+                """UPDATE jobs SET state='running',lease_token=%s,
+                   lease_expires_at=now()+(%s * interval '1 second'),heartbeat_at=now(),
+                   started_at=COALESCE(started_at,now()),attempt_count=attempt_count+1,updated_at=now()
+                   WHERE id=%s RETURNING attempt_count""",
+                (token, lease_seconds, job_id),
+            )
+            attempts = (await cursor.fetchone())[0]
+        return AnswerLease(job_id, owner_id, token, attempts, max_attempts)
 
     async def heartbeat(self, job_id: UUID, token: UUID, lease_seconds: int) -> bool:
         async with self._pool.connection() as connection:
