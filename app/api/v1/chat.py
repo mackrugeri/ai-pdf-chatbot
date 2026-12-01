@@ -35,7 +35,7 @@ async def submit_question(
     encryption_key = settings.app_data_encryption_key
     service = ChatJobService(
         pool, store, encryption_key.get_secret_value() if encryption_key else None,
-        settings.job_max_retries + 1,
+        settings.job_max_retries + 1, settings,
     )
     try:
         return await service.submit(principal.owner_id, body, key)

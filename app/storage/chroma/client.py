@@ -3,12 +3,21 @@
 from __future__ import annotations
 
 from threading import Lock
+from dataclasses import dataclass
 
 from app.config.chroma import ChromaSettings
 
 
 class ChromaUnavailable(RuntimeError):
     """Chroma cannot safely serve the requested index operation."""
+
+
+@dataclass(frozen=True)
+class VectorMatch:
+    chunk_id: str
+    text: str
+    metadata: dict
+    distance: float
 
 
 class ChromaClient:
@@ -113,3 +122,33 @@ class ChromaClient:
             )
         except Exception as exc:
             raise ChromaUnavailable("Chroma attempt count verification failed") from exc
+
+    def query_attempt(self, namespace: str, fingerprint: str, query_embedding: list[float],
+                      owner_id: str, document_id: str, version_id: str,
+                      attempt_id: str, limit: int) -> list[VectorMatch]:
+        try:
+            if namespace != self.collection_name(fingerprint):
+                raise ChromaUnavailable("Vector namespace does not match its fingerprint")
+            collection = self._collection(fingerprint)
+            result = collection.query(
+                query_embeddings=[query_embedding],
+                n_results=limit,
+                where={"$and": [
+                    {"owner_id": owner_id}, {"document_id": document_id},
+                    {"document_version": version_id}, {"attempt_id": attempt_id},
+                ]},
+                include=["documents", "metadatas", "distances"],
+            )
+            ids = (result.get("ids") or [[]])[0]
+            texts = (result.get("documents") or [[]])[0]
+            metadata = (result.get("metadatas") or [[]])[0]
+            distances = (result.get("distances") or [[]])[0]
+            return [
+                VectorMatch(identifier, text, meta, float(distance))
+                for identifier, text, meta, distance in zip(ids, texts, metadata, distances, strict=True)
+                if text is not None and meta is not None
+            ]
+        except ChromaUnavailable:
+            raise
+        except Exception as exc:  # noqa: BLE001 - provider response details stay private
+            raise ChromaUnavailable("Chroma query failed") from exc

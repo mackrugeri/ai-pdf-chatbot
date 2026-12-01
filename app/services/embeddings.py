@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import math
 import re
 
@@ -18,16 +19,17 @@ class EmbeddingProviderError(RuntimeError):
 
 
 class EmbeddingProvider:
-    def __init__(self, settings: ModelSettings, batch_size: int) -> None:
+    def __init__(self, settings: ModelSettings, batch_size: int, *, query: bool = False) -> None:
         self._settings = settings
         self._batch_size = batch_size
         self._model = None
+        self._endpoint = settings.ollama_query_embedding_url if query else settings.ollama_ingestion_embedding_url
         if settings.model_backend == "ollama":
             from llama_index.embeddings.ollama import OllamaEmbedding
 
             self._model = OllamaEmbedding(
                 model_name=settings.embedding_model,
-                base_url=settings.ollama_ingestion_embedding_url,
+                base_url=self._endpoint,
                 embed_batch_size=batch_size,
                 num_workers=1,
                 client_kwargs={"timeout": settings.model_timeout_seconds},
@@ -35,11 +37,7 @@ class EmbeddingProvider:
 
     @property
     def identity(self) -> str:
-        if self._settings.model_backend == "fake":
-            return f"fake-hash-v1:{FAKE_EMBEDDING_DIMENSIONS}"
-        # Endpoint is deployment configuration; moving the same model between
-        # CPU and GPU hosts must preserve the index identity.
-        return f"ollama:{self._settings.embedding_model}"
+        return embedding_identity(self._settings)
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
         vectors: list[list[float]] = []
@@ -62,6 +60,23 @@ class EmbeddingProvider:
             if self._model is None:
                 _validate_vectors(vectors[-len(batch) :], len(batch))
         return vectors
+
+
+def embedding_identity(settings: ModelSettings) -> str:
+    if settings.model_backend == "fake":
+        return f"fake-hash-v1:{FAKE_EMBEDDING_DIMENSIONS}"
+    # Endpoint is deployment configuration; moving the same model between CPU/GPU hosts preserves index identity.
+    return f"ollama:{settings.embedding_model}"
+
+
+def index_fingerprint(settings: ModelSettings, identity: str) -> str:
+    payload = {
+        "embedding": identity,
+        "chunk_characters": settings.ingestion_chunk_characters,
+        "chunk_overlap": settings.ingestion_chunk_overlap_characters,
+        "format": "page-aware-v1",
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def _validate_vectors(vectors: list[list[float]], expected: int) -> None:

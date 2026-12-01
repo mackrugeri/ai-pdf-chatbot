@@ -7,8 +7,10 @@ import json
 from uuid import UUID, uuid4
 
 from app.api.errors import APIError
+from app.config import Settings
 from app.schemas.chat import ChatRequest
 from app.schemas.common import JobAccepted
+from app.services.embeddings import embedding_identity, index_fingerprint
 from app.services.secure_payloads import PayloadCipher
 from app.storage.object_store.client import ObjectStoreUnavailable, S3ObjectStore
 from app.storage.postgres.chat import ChatRepository, SelectedDocument
@@ -17,12 +19,13 @@ from app.storage.postgres.connection import DatabasePool
 
 class ChatJobService:
     def __init__(self, pool: DatabasePool, store: S3ObjectStore,
-                 encryption_key: str | None, max_attempts: int) -> None:
+                 encryption_key: str | None, max_attempts: int, settings: Settings) -> None:
         self._pool = pool
         self._store = store
         self._key = encryption_key
         self._max_attempts = max_attempts
         self._repo = ChatRepository(pool)
+        self._settings = settings
 
     async def submit(self, owner_id: UUID, body: ChatRequest, key: str) -> JobAccepted:
         digest_data = {"question": body.question, "document_ids": sorted(map(str, body.document_ids))}
@@ -36,6 +39,11 @@ class ChatJobService:
         selected = await self._repo.ready_documents(owner_id, body.document_ids)
         if len(selected) != len(body.document_ids):
             raise APIError(409, "DOCUMENTS_NOT_READY", "One or more selected documents are unavailable or not ready.")
+        expected_fingerprint = index_fingerprint(
+            self._settings, embedding_identity(self._settings)
+        )
+        if any(item.index_fingerprint != expected_fingerprint for item in selected):
+            raise APIError(409, "DOCUMENT_INDEX_INCOMPATIBLE", "A selected document uses a different embedding configuration.")
         if self._key is None:
             raise APIError(503, "PAYLOAD_ENCRYPTION_UNAVAILABLE", "Encrypted answer storage is not configured.")
         job_id = uuid4()

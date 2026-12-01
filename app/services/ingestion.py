@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import logging
 from uuid import UUID
 
 from app.config import Settings
 from app.services.chunking import TextChunk, chunk_document
-from app.services.embeddings import EmbeddingProvider, EmbeddingProviderError
+from app.services.embeddings import EmbeddingProvider, EmbeddingProviderError, index_fingerprint
 from app.services.extraction import PermanentIngestionError, extract_pdf
 from app.storage.chroma.client import ChromaClient, ChromaUnavailable
 from app.storage.object_store.client import ObjectStoreUnavailable, S3ObjectStore
@@ -37,14 +36,7 @@ class IngestionService:
         self._embeddings = EmbeddingProvider(settings, settings.ingestion_embedding_batch_size)
 
     def _fingerprint(self) -> str:
-        identity = {
-            "embedding": self._embeddings.identity,
-            "chunk_characters": self._settings.ingestion_chunk_characters,
-            "chunk_overlap": self._settings.ingestion_chunk_overlap_characters,
-            "format": "page-aware-v1",
-        }
-        raw = json.dumps(identity, sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(raw.encode()).hexdigest()
+        return index_fingerprint(self._settings, self._embeddings.identity)
 
     async def process(self, job_id: UUID) -> bool:
         lease = await self._jobs.claim_ingestion(job_id, self._settings.job_lease_seconds)
