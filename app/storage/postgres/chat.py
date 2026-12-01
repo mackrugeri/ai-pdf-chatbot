@@ -60,6 +60,10 @@ class ChatRepository:
                 return False
         return True
 
+    async def snapshots_current(self, owner_id: UUID, selected: list[SelectedDocument]) -> bool:
+        async with self._pool.connection() as connection:
+            return await self.snapshot_is_current(connection, owner_id, selected)
+
     async def answer_snapshot(self, job_id: UUID, token: UUID) -> AnswerSnapshot:
         async with self._pool.connection() as connection:
             cursor = await connection.execute(
