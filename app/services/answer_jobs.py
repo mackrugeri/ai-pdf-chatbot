@@ -8,7 +8,12 @@ from uuid import UUID
 
 from app.config import Settings
 from app.services.answering import GenerationUnavailable, generate_answer
-from app.services.embeddings import EmbeddingProvider, EmbeddingProviderError, embedding_identity, index_fingerprint
+from app.services.embeddings import (
+    EmbeddingProvider,
+    EmbeddingProviderError,
+    embedding_identity,
+    index_fingerprint,
+)
 from app.services.retrieval import retrieve_evidence
 from app.services.secure_payloads import PayloadCipher
 from app.storage.chroma.client import ChromaClient, ChromaUnavailable
@@ -36,8 +41,8 @@ class AnswerJobService:
         self._chat = ChatRepository(pool)
         self._store = store
         self._vectors = vectors
-        self._cipher = PayloadCipher(
-            settings.app_data_encryption_key.get_secret_value()
+        self._cipher = (
+            PayloadCipher(settings.app_data_encryption_key.get_secret_value())
             if settings.app_data_encryption_key else None
         )
         self._query_embedder = EmbeddingProvider(
@@ -52,6 +57,8 @@ class AnswerJobService:
         result_key = None
         result_version = None
         try:
+            if self._cipher is None:
+                raise PermanentAnswerError("PAYLOAD_ENCRYPTION_UNAVAILABLE")
             snapshot = await self._chat.answer_snapshot(job_id, lease.lease_token)
             if snapshot.owner_id != lease.owner_id:
                 raise PermanentAnswerError("ANSWER_OWNER_MISMATCH")

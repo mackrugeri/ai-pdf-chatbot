@@ -63,3 +63,33 @@ def ingest_document(job_id: str) -> None:
         # Celery handles infrastructure/process errors; do not log model text or URLs.
         logger.error("Ingestion task infrastructure failed job_id=%s", job_id)
         raise
+
+
+@celery_app.task(
+    name="app.worker.tasks.answer_question",
+    ignore_result=True,
+    autoretry_for=(Exception,),
+    retry_backoff=True,
+    retry_backoff_max=300,
+    retry_jitter=True,
+    retry_kwargs={"max_retries": None},
+)
+def answer_question(job_id: str) -> None:
+    global _loop
+    if _loop is None:
+        _loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(_loop)
+
+    async def execute() -> None:
+        global _runtime
+        if _runtime is None or _runtime.answering is None:
+            _runtime = WorkerRuntime()
+            await _runtime.open()
+        assert _runtime.answering is not None
+        await _runtime.answering.process(UUID(job_id))
+
+    try:
+        _loop.run_until_complete(execute())
+    except Exception:
+        logger.error("Answer task infrastructure failed job_id=%s", job_id)
+        raise

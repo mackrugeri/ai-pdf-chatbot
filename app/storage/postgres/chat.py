@@ -156,3 +156,31 @@ class ChatRepository:
                     (uuid4(), job_id, job_id, delay),
                 )
         return True
+
+    async def result_reference(self, owner_id: UUID, job_id: UUID):
+        async with self._pool.connection() as connection:
+            cursor = await connection.execute(
+                """SELECT result_key,result_version_id,result_expires_at
+                   FROM jobs WHERE id=%s AND owner_id=%s AND job_type='answer'
+                     AND state='succeeded'""",
+                (job_id, owner_id),
+            )
+            return await cursor.fetchone()
+
+    async def result_sources_current(self, job_id: UUID) -> bool:
+        async with self._pool.connection() as connection:
+            cursor = await connection.execute(
+                """SELECT count(*) FROM job_documents jd JOIN documents d
+                     ON d.id=jd.document_id AND d.owner_id=jd.owner_id
+                   JOIN document_versions v ON v.document_id=jd.document_id
+                     AND v.id=jd.document_version_id AND v.attempt_id=jd.attempt_id
+                   WHERE jd.job_id=%s AND d.state='ready' AND d.deleted_at IS NULL
+                     AND d.active_version_id=jd.document_version_id AND v.state='ready'""",
+                (job_id,),
+            )
+            valid = (await cursor.fetchone())[0]
+            cursor = await connection.execute(
+                "SELECT count(*) FROM job_documents WHERE job_id=%s", (job_id,)
+            )
+            expected = (await cursor.fetchone())[0]
+            return expected > 0 and valid == expected

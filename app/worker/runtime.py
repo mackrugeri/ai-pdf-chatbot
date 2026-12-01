@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from app.config import Settings
+from app.services.answer_jobs import AnswerJobService
 from app.services.ingestion import IngestionService
 from app.storage.chroma.client import ChromaClient
 from app.storage.object_store.client import S3ObjectStore
@@ -14,6 +15,7 @@ class WorkerRuntime:
         self.settings = Settings()
         self.pool: DatabasePool | None = None
         self.ingestion: IngestionService | None = None
+        self.answering: AnswerJobService | None = None
 
     async def open(self) -> None:
         if self.settings.database_url is None:
@@ -31,6 +33,7 @@ class WorkerRuntime:
             object_store = S3ObjectStore(self.settings)
             vectors = ChromaClient(self.settings)
             self.ingestion = IngestionService(self.settings, self.pool, object_store, vectors)
+            self.answering = AnswerJobService(self.settings, self.pool, object_store, vectors)
         except BaseException:
             await self.pool.close()
             self.pool = None

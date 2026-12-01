@@ -12,7 +12,10 @@ from app.storage.postgres.outbox import OutboxRepository
 from app.worker.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
-TASK_BY_TYPE = {"ingestion": "app.worker.tasks.ingest_document"}
+TASK_BY_TYPE = {
+    "ingestion": "app.worker.tasks.ingest_document",
+    "answer": "app.worker.tasks.answer_question",
+}
 
 
 def _publish(task_name: str, job_id: str, event_id: str, queue: str) -> None:
@@ -52,7 +55,7 @@ async def run_dispatcher() -> None:
                         task_name,
                         str(message.job_id),
                         str(message.event_id),
-                        config.ingestion_queue,
+                        config.ingestion_queue if message.job_type == "ingestion" else config.answer_queue,
                     )
                     await outbox.mark_published(message.event_id, message.lease_token)
                 except Exception:  # noqa: BLE001 - keep details out of application logs

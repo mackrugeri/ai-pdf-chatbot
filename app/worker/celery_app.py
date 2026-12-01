@@ -19,7 +19,10 @@ celery_app.conf.update(
     accept_content=["json"],
     task_default_delivery_mode="persistent",
     task_default_queue=settings.ingestion_queue,
-    task_routes={"app.worker.tasks.ingest_document": {"queue": settings.ingestion_queue}},
+    task_routes={
+        "app.worker.tasks.ingest_document": {"queue": settings.ingestion_queue},
+        "app.worker.tasks.answer_question": {"queue": settings.answer_queue},
+    },
     task_acks_late=True,
     task_reject_on_worker_lost=True,
     worker_prefetch_multiplier=settings.worker_prefetch_count,

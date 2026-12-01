@@ -2,7 +2,7 @@
 
 A portfolio project with production-oriented architecture: upload private PDFs, ask questions, and receive grounded answers with page citations.
 
-**Stage:** Streamlit UI, PostgreSQL/OIDC authentication, verified uploads, ingestion outbox publishing, leased PDF extraction/chunking/embedding, attempt-isolated Chroma indexing, document/job reads, and signed downloads are implemented. Chat/answer generation, retry/cancel/delete workflows, OCR, and vector retrieval remain incomplete.
+**Stage:** Streamlit UI, PostgreSQL/OIDC authentication, verified uploads, durable ingestion, attempt-isolated Chroma indexing, selected-document retrieval, structured grounded answers, page citations, and encrypted result delivery are implemented. OCR, answer-result cleanup, retry/cancel/delete workflows, and end-to-end evaluation remain incomplete.
 
 ## Documentation
 
@@ -48,7 +48,7 @@ The default starts **PostgreSQL + Redis**. All published ports bind to localhost
 | --- | --- |
 | `jobs` | RabbitMQ, including its management UI on localhost:15672. |
 | `vectors` | ChromaDB on localhost:8001. |
-| `ingestion` | RabbitMQ, ChromaDB, transactional outbox dispatcher, and a CPU worker; configure an S3-compatible versioned bucket first. |
+| `ingestion` | RabbitMQ, ChromaDB, transactional outbox dispatcher, and separate CPU ingestion/answer workers; configure an S3-compatible versioned bucket first. |
 | `models` | CPU-only Ollama with persistent models; no automatic downloads. |
 | `dev` | Non-root Python workspace using the shared image and mounted source. |
 | `auth` | Local Keycloak realm and demo user on localhost:8080. The `api` profile starts it as a dependency. |
@@ -77,7 +77,7 @@ python -m app.storage.postgres.migrate
 docker compose --profile ingestion up --build -d
 ```
 
-This starts PostgreSQL, RabbitMQ, ChromaDB, the outbox dispatcher and one CPU worker. With `MODEL_BACKEND=fake`, deterministic feature-hash embeddings exercise the pipeline but do not provide semantic search quality. For Ollama embeddings set `MODEL_BACKEND=ollama`, configure `OLLAMA_INGESTION_EMBEDDING_URL`, and pull the configured embedding model. No local GPU is required. GPU-backed Ollama later changes the endpoint/resources in configuration; the worker pipeline remains the same.
+This starts PostgreSQL, RabbitMQ, ChromaDB, the outbox dispatcher, and separate CPU ingestion/answer workers. Generate `APP_DATA_ENCRYPTION_KEY` with `python -c "import secrets; print(secrets.token_hex(32))"`, put it in `.env`, and keep the same key available to API and workers. Back it up securely; changing it makes retained answer inputs/results unreadable. With `MODEL_BACKEND=fake`, deterministic feature-hash embeddings exercise retrieval but the answer intentionally abstains. For semantic answers set `MODEL_BACKEND=ollama`, configure the Ollama endpoints, and pull `qwen3:4b` and `nomic-embed-text`. No local GPU is required; later GPU-backed Ollama changes endpoints/resources in configuration.
 
 For the configured CPU model service, run `docker compose --profile models up -d ollama`, then download models with `docker compose exec ollama ollama pull qwen3:4b` and the same command for `nomic-embed-text`. Do not run host and container Ollama on the same published port.
 
@@ -117,9 +117,9 @@ Configuration code lives in `app/config/`; `from app.config import Settings` rem
 
 Before upload endpoints can accept files, configure `OBJECT_STORAGE_ENDPOINT` and `OBJECT_STORAGE_BUCKET` for the API, and enable object versioning on that bucket. Configure `OBJECT_STORAGE_PUBLIC_ENDPOINT` when the browser cannot reach the API's private endpoint (for example, a host-visible `http://localhost:9000` while the API runs in Compose). The upload signer is restricted to PDF PUTs; bearer tokens are never sent to object storage. Completion reads and pins the exact uploaded version, checks the expected size and `%PDF-` signature, computes SHA-256, then copies that version to a generated immutable document key. A non-versioned bucket fails closed.
 
-`003_upload_sessions.sql` creates temporary upload state separate from verified documents; `004_ingestion_progress.sql` adds document page/chunk counts. Run `python -m app.storage.postgres.migrate` after configuring PostgreSQL. This repository does not include a local S3-compatible Compose service; until one is configured, upload endpoints return a clear `503` while other database-backed API reads can operate. Expired staging-object cleanup and orphan reconciliation remain follow-up tasks.
+`003_upload_sessions.sql` creates temporary upload state separate from verified documents; `004_ingestion_progress.sql` adds document page/chunk counts; `005_answer_jobs.sql` stores pinned source snapshots and encrypted payload/result object references. Run `python -m app.storage.postgres.migrate` after configuring PostgreSQL. This repository does not include a local S3-compatible Compose service; until one is configured, upload/chat endpoints return a clear `503` while database-backed reads can operate. Expired staging/result-object cleanup and orphan reconciliation remain follow-up tasks.
 
-Blank optional `.env` values are ignored for local scaffolding. Production validation requires configured database/broker/Redis, real model mode, HTTPS OIDC, Chroma host, and HTTPS object/journal endpoints with an independent journal declaration. A declaration cannot prove account/retention isolation; verify it when provisioning. Explicit storage key pairs are optional for future SDK workload identity. Settings perform no network calls. The API manages PostgreSQL lifecycle/readiness and OIDC authentication; ingestion workers use PostgreSQL-fenced leases and attempt-specific vector records.
+Blank optional `.env` values are ignored for local scaffolding. Production validation requires configured database/broker/Redis, real model mode, HTTPS OIDC, Chroma host, HTTPS object/journal endpoints with an independent journal declaration, and a 32-byte application encryption key. A declaration cannot prove account/retention isolation; verify it when provisioning. Explicit storage key pairs are optional for future SDK workload identity. Settings perform no network calls. Answer questions and result payloads use AES-GCM application encryption plus server-side object encryption.
 
 ### PostgreSQL schema
 
@@ -137,4 +137,4 @@ Copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml`, set the pri
 
 The UI provides PDF signature/size validation and presigned upload transfer, owner-scoped document status/pagination, multi-document questions with job status and page/source excerpts, job filtering/history/cancellation, failed-ingestion retry, and confirmation-gated deletion. The access token is sent only to FastAPI; signed upload targets use a separate HTTP client without the Bearer header. UI error text, filenames, model answers, and excerpts are rendered as plain text. App-held cursor, job, and widget state is cleared on logout or reauthentication.
 
-The upload, document list/detail/download, job list/status, and ingestion worker paths are implemented. Accepted uploads create a queued job and outbox event; the dispatcher publishes job-ID-only messages and the worker updates progress through extraction, embedding and indexing. Job leases, bounded retries and attempt-specific vector IDs prevent stale deliveries from publishing. Chat, retry, cancellation, deletion, OCR and query-time retrieval still return `501` or remain future work. The UI uses explicit refresh actions and does not present queued work as completed.
+Upload, document/job reads, selected-version retrieval, and answer generation are implemented. The chat API snapshots ready document versions, stores encrypted input, and queues an answer job. Answer workers retrieve only owner/version/attempt-filtered Chroma records, request structured Ollama output, validate source IDs against server evidence, and store encrypted results for 24 hours. Fake mode deliberately abstains. OCR, cancellation, retry/delete APIs, automatic payload cleanup, and real-model evaluation remain future work; a `202` only means the job was accepted.

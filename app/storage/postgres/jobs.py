@@ -202,7 +202,7 @@ class JobRepository:
         async with self._pool.connection() as connection:
             cursor = await connection.execute(
                 """SELECT id,job_type,state,created_at,updated_at,result_key,error_code,
-                          progress_current,progress_total
+                          progress_current,progress_total,result_expires_at
                    FROM jobs WHERE id=%s AND owner_id=%s""",
                 (job_id, owner_id),
             )
@@ -217,5 +217,5 @@ class JobRepository:
         return JobResponse(
             id=row[0], type=row[1], state=row[2], created_at=row[3], updated_at=row[4],
             result_available=row[5] is not None, progress_current=row[7],
-            progress_total=row[8], result=None, error=error,
+            progress_total=row[8], expires_at=row[9], result=None, error=error,
         )
