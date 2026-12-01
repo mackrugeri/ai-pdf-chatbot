@@ -9,6 +9,7 @@ from app.config.base import EnvironmentSettings, require_secret, service_url
 
 
 class ObjectStorageSettings(EnvironmentSettings):
+    app_data_encryption_key: SecretStr | None = None
     object_storage_endpoint: str | None = None
     # Optional browser-reachable endpoint used only in signed URLs. The API
     # continues to use object_storage_endpoint for its private S3 connection.
@@ -60,6 +61,15 @@ class ObjectStorageSettings(EnvironmentSettings):
 
     @model_validator(mode="after")
     def validate_object_storage(self):
+        if self.app_env == "production":
+            key = self.app_data_encryption_key
+            require_secret(key, "APP_DATA_ENCRYPTION_KEY")
+            if len(key.get_secret_value()) != 64:
+                raise ValueError("APP_DATA_ENCRYPTION_KEY must be 64 hexadecimal characters")
+            try:
+                bytes.fromhex(key.get_secret_value())
+            except ValueError:
+                raise ValueError("APP_DATA_ENCRYPTION_KEY must be 64 hexadecimal characters") from None
         for access, secret, label in [
             (
                 self.object_storage_access_key,

@@ -132,3 +132,33 @@ class S3ObjectStore:
             Key=key,
             VersionId=version_id,
         )
+
+    async def put_private(self, key: str, contents: bytes) -> str:
+        response = await self._call(
+            self._client.put_object,
+            Bucket=self._bucket,
+            Key=key,
+            Body=contents,
+            ContentType="application/octet-stream",
+            ServerSideEncryption="AES256",
+        )
+        version_id = response.get("VersionId")
+        if not version_id or version_id == "null":
+            raise ObjectStoreUnavailable("Versioned object storage is required")
+        return version_id
+
+    async def read_private(self, key: str, version_id: str, max_bytes: int) -> bytes:
+        response = await self._call(
+            self._client.get_object,
+            Bucket=self._bucket,
+            Key=key,
+            VersionId=version_id,
+        )
+        body = response["Body"]
+        try:
+            contents = await asyncio.to_thread(body.read, max_bytes + 1)
+        finally:
+            await asyncio.to_thread(body.close)
+        if len(contents) > max_bytes:
+            raise ObjectStoreUnavailable("Private payload exceeds the configured limit")
+        return contents
