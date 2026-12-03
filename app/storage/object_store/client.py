@@ -126,12 +126,20 @@ class S3ObjectStore:
         return target_version
 
     async def delete_version(self, key: str, version_id: str) -> None:
-        await self._call(
-            self._client.delete_object,
-            Bucket=self._bucket,
-            Key=key,
-            VersionId=version_id,
-        )
+        def delete_exact_version() -> None:
+            try:
+                self._client.delete_object(
+                    Bucket=self._bucket, Key=key, VersionId=version_id
+                )
+            except ClientError as exc:
+                if exc.response.get("Error", {}).get("Code") not in {
+                    "NoSuchVersion",
+                    "NoSuchKey",
+                    "404",
+                }:
+                    raise
+
+        await self._call(delete_exact_version)
 
     async def put_private(self, key: str, contents: bytes) -> str:
         response = await self._call(

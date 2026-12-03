@@ -231,6 +231,7 @@ class JobRepository:
             cursor = await connection.execute(
                 """SELECT id,owner_id,document_id,attempt_count,max_attempts
                    FROM jobs WHERE state='running' AND lease_expires_at<=now()
+                     AND job_type IN ('ingestion','answer')
                    ORDER BY lease_expires_at,id LIMIT 100 FOR UPDATE SKIP LOCKED"""
             )
             expired = await cursor.fetchall()

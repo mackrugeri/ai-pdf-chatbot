@@ -15,8 +15,9 @@ from app.api.v1.router import router as api_router
 from app.auth.verifier import OIDCTokenVerifier
 from app.config import Settings
 from app.schemas.common import ErrorResponse
-from app.storage.postgres.connection import DatabasePool
 from app.storage.object_store.client import S3ObjectStore
+from app.storage.object_store.journal import S3DeletionJournal
+from app.storage.postgres.connection import DatabasePool
 
 logger = logging.getLogger(__name__)
 
@@ -30,18 +31,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         database_pool = None
         oidc_verifier = None
         object_store = None
+        deletion_journal = None
         try:
             if config.database_url is not None:
                 database_pool = DatabasePool(config)
                 await database_pool.open()
             if config.object_storage_endpoint and config.object_storage_bucket:
                 object_store = S3ObjectStore(config)
+            if config.deletion_journal_endpoint and config.deletion_journal_bucket:
+                deletion_journal = S3DeletionJournal(config)
             if config.oidc_issuer and config.oidc_audience and config.oidc_jwks_url:
                 oidc_verifier = OIDCTokenVerifier(config)
                 await oidc_verifier.open()
             application.state.database_pool = database_pool
             application.state.oidc_verifier = oidc_verifier
             application.state.object_store = object_store
+            application.state.deletion_journal = deletion_journal
             yield
         finally:
             if oidc_verifier is not None:
@@ -64,6 +69,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.database_pool = None
     application.state.oidc_verifier = None
     application.state.object_store = None
+    application.state.deletion_journal = None
     register_error_handlers(application)
 
     @application.middleware("http")

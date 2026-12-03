@@ -90,7 +90,8 @@ class DocumentRepository:
         async with self._pool.connection() as connection:
             cursor = await connection.execute(
                 """SELECT object_key, object_version_id FROM documents
-                   WHERE id=%s AND owner_id=%s AND deleted_at IS NULL""",
+                   WHERE id=%s AND owner_id=%s AND deleted_at IS NULL
+                     AND state NOT IN ('deleting','deleted')""",
                 (document_id, owner_id),
             )
             row = await cursor.fetchone()

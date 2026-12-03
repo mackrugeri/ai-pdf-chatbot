@@ -121,20 +121,21 @@ def _documents_page(api: APIClient) -> None:
                 )
                 if isinstance(result, dict):
                     st.success(f"Retry job accepted: {result.get('job_id', 'queued')}")
-            confirmed = actions[1].checkbox(
-                "Confirm deletion", key=f"aipdf_confirm_delete_{document_id}"
-            )
-            if confirmed and actions[1].button(
-                "Delete document", key=f"aipdf_delete_{document_id}"
-            ):
-                result = api.delete(
-                    f"/documents/{document_id}",
-                    idempotency_key=secrets.token_urlsafe(24),
+            if document.get("status") != "deleting":
+                confirmed = actions[1].checkbox(
+                    "Confirm deletion", key=f"aipdf_confirm_delete_{document_id}"
                 )
-                if isinstance(result, dict):
-                    st.success(
-                        f"Deletion job accepted: {result.get('job_id', 'queued')}"
+                if confirmed and actions[1].button(
+                    "Delete document", key=f"aipdf_delete_{document_id}"
+                ):
+                    result = api.delete(
+                        f"/documents/{document_id}",
+                        idempotency_key=secrets.token_urlsafe(24),
                     )
+                    if isinstance(result, dict):
+                        st.success(
+                            f"Deletion job accepted: {result.get('job_id', 'queued')}"
+                        )
     previous, next_page = st.columns(2)
     history = st.session_state[history_key]
     if previous.button("Previous page", disabled=not history):
@@ -295,8 +296,10 @@ def _jobs_page(api: APIClient) -> None:
             if job_id and st.button("View details", key=f"aipdf_job_{job_id}"):
                 st.session_state["aipdf_selected_job_id"] = job_id
                 st.rerun()
-            if job.get("state") in {"queued", "running", "retrying"} and st.button(
-                "Cancel job", key=f"aipdf_cancel_{job_id}"
+            if (
+                job.get("type") in {"ingestion", "answer"}
+                and job.get("state") in {"queued", "running", "retrying"}
+                and st.button("Cancel job", key=f"aipdf_cancel_{job_id}")
             ):
                 response = api.post(
                     f"/jobs/{job_id}/cancel",
