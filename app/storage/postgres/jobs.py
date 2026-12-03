@@ -31,6 +31,14 @@ class AnswerLease:
     max_attempts: int
 
 
+@dataclass(frozen=True)
+class ExpiredAnswerResult:
+    job_id: UUID
+    object_key: str
+    version_id: str
+    lease_token: UUID
+
+
 class JobRepository:
     def __init__(self, pool: DatabasePool) -> None:
         self._pool = pool
@@ -154,6 +162,59 @@ class JobRepository:
                         (document_id, owner_id),
                     )
             return document_id
+
+    async def claim_expired_answer_results(
+        self, lease_seconds: int = 120, limit: int = 100
+    ) -> list[ExpiredAnswerResult]:
+        """Claim a bounded batch; object deletion runs outside the DB transaction."""
+        claimed: list[ExpiredAnswerResult] = []
+        async with self._pool.connection() as connection, connection.transaction():
+            cursor = await connection.execute(
+                """SELECT id,result_key,result_version_id FROM jobs
+                   WHERE job_type='answer' AND result_key IS NOT NULL
+                     AND result_version_id IS NOT NULL
+                     AND result_expires_at<=now()
+                     AND (result_cleanup_lease_expires_at IS NULL
+                          OR result_cleanup_lease_expires_at<=now())
+                   ORDER BY result_expires_at,id LIMIT %s FOR UPDATE SKIP LOCKED""",
+                (limit,),
+            )
+            rows = await cursor.fetchall()
+            for job_id, object_key, version_id in rows:
+                token = uuid4()
+                await connection.execute(
+                    """UPDATE jobs SET result_cleanup_lease_token=%s,
+                         result_cleanup_lease_expires_at=now()+(%s * interval '1 second')
+                       WHERE id=%s""",
+                    (token, lease_seconds, job_id),
+                )
+                claimed.append(ExpiredAnswerResult(job_id, object_key, version_id, token))
+        return claimed
+
+    async def complete_answer_result_cleanup(
+        self, job_id: UUID, token: UUID
+    ) -> bool:
+        async with self._pool.connection() as connection:
+            cursor = await connection.execute(
+                """UPDATE jobs SET result_key=NULL,result_version_id=NULL,
+                     result_cleanup_lease_token=NULL,result_cleanup_lease_expires_at=NULL,
+                     updated_at=now()
+                   WHERE id=%s AND result_cleanup_lease_token=%s
+                     AND result_expires_at<=now()""",
+                (job_id, token),
+            )
+            return cursor.rowcount == 1
+
+    async def release_answer_result_cleanup(
+        self, job_id: UUID, token: UUID
+    ) -> None:
+        async with self._pool.connection() as connection:
+            await connection.execute(
+                """UPDATE jobs SET result_cleanup_lease_token=NULL,
+                     result_cleanup_lease_expires_at=NULL
+                   WHERE id=%s AND result_cleanup_lease_token=%s""",
+                (job_id, token),
+            )
 
     async def set_progress(self, job_id: UUID, token: UUID, current: int, total: int) -> bool:
         async with self._pool.connection() as connection:

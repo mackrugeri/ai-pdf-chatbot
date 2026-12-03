@@ -52,10 +52,10 @@ async def get_job(
     try:
         repository = _repository(request)
         job = await repository.get(principal.owner_id, job_id)
-        if not job.result_available:
-            return job
         if job.expires_at and job.expires_at <= datetime.now(UTC):
             raise APIError(410, "RESULT_EXPIRED", "The retained answer result has expired.")
+        if not job.result_available:
+            return job
         settings = request.app.state.settings
         store = getattr(request.app.state, "object_store", None)
         if store is None or settings.app_data_encryption_key is None:
