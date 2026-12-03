@@ -292,6 +292,32 @@ services:
     cap_drop: [ALL]
     mem_limit: 2g
 
+  result-cleaner:
+    build:
+      context: .
+      target: runtime
+    image: ai-pdf-chatbot:dev
+    profiles: [ingestion]
+    env_file:
+      - path: .env
+        required: false
+    init: true
+    command: ["python", "-m", "app.worker.result_cleanup"]
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-aipdf}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-aipdf}
+      OBJECT_STORAGE_ENDPOINT: ${DOCKER_OBJECT_STORAGE_ENDPOINT:-${OBJECT_STORAGE_ENDPOINT:-}}
+      OBJECT_STORAGE_BUCKET: ${OBJECT_STORAGE_BUCKET:-}
+      RESULT_CLEANUP_INTERVAL_SECONDS: ${RESULT_CLEANUP_INTERVAL_SECONDS:-60}
+      RESULT_CLEANUP_BATCH_SIZE: ${RESULT_CLEANUP_BATCH_SIZE:-100}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    mem_limit: 512m
+
   workspace:
     build:
       context: .

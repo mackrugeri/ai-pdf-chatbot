@@ -2,7 +2,7 @@
 
 A portfolio project with production-oriented architecture: upload private PDFs, ask questions, and receive grounded answers with page citations.
 
-**Stage:** Streamlit UI, PostgreSQL/OIDC authentication, verified uploads, durable ingestion, attempt-isolated Chroma indexing, selected-document retrieval, structured grounded answers, page citations, and encrypted result delivery are implemented. OCR, answer-result cleanup, retry/cancel/delete workflows, and end-to-end evaluation remain incomplete.
+**Stage:** Streamlit UI, PostgreSQL/OIDC authentication, verified uploads, durable ingestion, attempt-isolated Chroma indexing, selected-document retrieval, structured grounded answers, page citations, encrypted result delivery, job cancellation/retry, and automatic answer-result expiry cleanup are implemented. OCR, document deletion/recovery, and end-to-end evaluation remain incomplete.
 
 ## Documentation
 
@@ -48,7 +48,7 @@ The default starts **PostgreSQL + Redis**. All published ports bind to localhost
 | --- | --- |
 | `jobs` | RabbitMQ, including its management UI on localhost:15672. |
 | `vectors` | ChromaDB on localhost:8001. |
-| `ingestion` | RabbitMQ, ChromaDB, transactional outbox dispatcher, and separate CPU ingestion/answer workers; configure an S3-compatible versioned bucket first. |
+| `ingestion` | RabbitMQ, ChromaDB, transactional outbox dispatcher, separate CPU ingestion/answer workers, and the periodic answer-result cleaner; configure an S3-compatible versioned bucket first. |
 | `models` | CPU-only Ollama with persistent models; no automatic downloads. |
 | `dev` | Non-root Python workspace using the shared image and mounted source. |
 | `auth` | Local Keycloak realm and demo user on localhost:8080. The `api` profile starts it as a dependency. |
@@ -137,4 +137,4 @@ Copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml`, set the pri
 
 The UI provides PDF signature/size validation and presigned upload transfer, owner-scoped document status/pagination, multi-document questions with job status and page/source excerpts, job filtering/history/cancellation, failed-ingestion retry, and confirmation-gated deletion. The access token is sent only to FastAPI; signed upload targets use a separate HTTP client without the Bearer header. UI error text, filenames, model answers, and excerpts are rendered as plain text. App-held cursor, job, and widget state is cleared on logout or reauthentication.
 
-Upload, document/job reads, selected-version retrieval, and answer generation are implemented. The chat API snapshots ready document versions, stores encrypted input, and queues an answer job. Answer workers retrieve only owner/version/attempt-filtered Chroma records, request structured Ollama output, validate source IDs against server evidence, and store encrypted results for 24 hours. Fake mode deliberately abstains. OCR, cancellation, retry/delete APIs, automatic payload cleanup, and real-model evaluation remain future work; a `202` only means the job was accepted.
+Upload, document/job reads, selected-version retrieval, answer generation, owner-scoped job cancellation, failed-ingestion retry, and answer-result retention cleanup are implemented. The chat API snapshots ready document versions, stores encrypted input, and queues an answer job. Answer workers retrieve only owner/version/attempt-filtered Chroma records, request structured Ollama output, validate source IDs against server evidence, and store encrypted results for 24 hours. The cleaner removes exact expired object versions with database leases. Fake mode deliberately abstains. OCR, journal-protected document deletion/recovery, and real-model evaluation remain future work; a `202` only means the job was accepted.
