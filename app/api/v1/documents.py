@@ -6,7 +6,13 @@ from fastapi import APIRouter, Depends, Request
 from psycopg import Error as PsycopgError
 from psycopg_pool import PoolTimeout
 
-from app.api.dependencies import Principal, idempotency_key, pagination, require_principal, require_scopes
+from app.api.dependencies import (
+    Principal,
+    idempotency_key,
+    pagination,
+    require_principal,
+    require_scopes,
+)
 from app.api.errors import APIError, not_implemented
 from app.schemas.common import JobAccepted, Pagination
 from app.schemas.documents import DocumentList, DocumentResponse, DownloadResponse
@@ -76,9 +82,24 @@ async def download_document(
     dependencies=[Depends(require_scopes("pdf:write"))],
 )
 async def retry_document(
-    document_id: UUID, key: Annotated[str, Depends(idempotency_key)]
+    request: Request,
+    document_id: UUID,
+    principal: Annotated[Principal, Depends(require_principal)],
+    key: Annotated[str, Depends(idempotency_key)],
 ) -> JobAccepted:
-    not_implemented("Ingestion retry")
+    pool = getattr(request.app.state, "database_pool", None)
+    if pool is None:
+        raise APIError(503, "DATABASE_UNAVAILABLE", "Document storage is not configured.")
+    try:
+        from app.services.retries import IngestionRetryService
+
+        settings = request.app.state.settings
+        job_id = await IngestionRetryService(
+            pool, max_attempts=settings.job_max_retries + 1
+        ).retry(principal.owner_id, document_id, key)
+        return JobAccepted(job_id=job_id, document_id=document_id)
+    except (PsycopgError, PoolTimeout):
+        raise APIError(503, "DATABASE_UNAVAILABLE", "Document storage is temporarily unavailable.", retryable=True) from None
 
 
 @router.delete(
