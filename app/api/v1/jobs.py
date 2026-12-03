@@ -12,7 +12,7 @@ from app.api.dependencies import (
     require_principal,
     require_scopes,
 )
-from app.api.errors import APIError, not_implemented
+from app.api.errors import APIError
 from app.schemas.chat import ChatResult
 from app.schemas.common import ErrorDetail, JobAccepted, JobStatus, JobType, Pagination
 from app.schemas.jobs import JobList, JobResponse
@@ -92,8 +92,16 @@ async def get_job(
     status_code=202,
     dependencies=[Depends(require_scopes("pdf:write"))],
 )
-async def cancel_job(job_id: UUID) -> JobAccepted:
-    not_implemented("Job cancellation")
+async def cancel_job(
+    request: Request,
+    job_id: UUID,
+    principal: Annotated[Principal, Depends(require_principal)],
+) -> JobAccepted:
+    try:
+        document_id = await _repository(request).cancel(principal.owner_id, job_id)
+        return JobAccepted(job_id=job_id, document_id=document_id)
+    except (PsycopgError, PoolTimeout):
+        raise APIError(503, "DATABASE_UNAVAILABLE", "Job storage is temporarily unavailable.", retryable=True) from None
 
 
 def _repository(request: Request):

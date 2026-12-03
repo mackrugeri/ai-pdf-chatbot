@@ -121,6 +121,40 @@ class JobRepository:
             )
             return cursor.rowcount == 1
 
+    async def cancel(self, owner_id: UUID, job_id: UUID) -> UUID | None:
+        """Fence active work and return its optional document ID."""
+        async with self._pool.connection() as connection, connection.transaction():
+            cursor = await connection.execute(
+                """SELECT job_type,state,document_id FROM jobs
+                   WHERE id=%s AND owner_id=%s FOR UPDATE""",
+                (job_id, owner_id),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                raise APIError(404, "JOB_NOT_FOUND", "Job was not found.")
+            job_type, state, document_id = row
+            if job_type not in {"ingestion", "answer"}:
+                raise APIError(409, "JOB_NOT_CANCELLABLE", "This job cannot be cancelled.")
+            if state not in {"queued", "retrying", "running", "cancelling", "cancelled"}:
+                raise APIError(409, "JOB_NOT_ACTIVE", "Only active jobs can be cancelled.")
+            if state in {"queued", "retrying", "running", "cancelling"}:
+                await connection.execute(
+                    """UPDATE jobs SET state='cancelled',error_code='CANCELLED',
+                       lease_token=NULL,lease_expires_at=NULL,completed_at=now(),updated_at=now()
+                       WHERE id=%s AND owner_id=%s""",
+                    (job_id, owner_id),
+                )
+                if job_type == "ingestion" and document_id is not None:
+                    await connection.execute(
+                        """UPDATE documents SET state=CASE
+                               WHEN active_version_id IS NULL THEN 'failed' ELSE 'ready' END,
+                             updated_at=now()
+                           WHERE id=%s AND owner_id=%s AND deleted_at IS NULL
+                             AND state IN ('queued','processing')""",
+                        (document_id, owner_id),
+                    )
+            return document_id
+
     async def set_progress(self, job_id: UUID, token: UUID, current: int, total: int) -> bool:
         async with self._pool.connection() as connection:
             cursor = await connection.execute(
